@@ -269,9 +269,12 @@ private object GuestModeHomeFilter {
         }).mapNotNull { runCatching { it.getMethodInstance(context.hostClassLoader()) }.getOrNull() }
             .filter { !Modifier.isAbstract(it.modifiers) && !Modifier.isStatic(it.modifiers) }
 
-    // 首页顶级会话列表入口 q3.d()：无参，返回会话列表封装（非 Cursor 非 void 非 primitive）
+    // 首页顶级会话列表入口 q3.d()：无参，返回会话列表封装；排除 String（P() 是 WHERE 根，不能进 queries）
     private fun isHomeQuery(m: Method): Boolean =
-        m.parameterTypes.isEmpty() && !m.returnType.isPrimitive && m.returnType != Void.TYPE
+        m.parameterTypes.isEmpty() &&
+            m.returnType != String::class.java &&
+            !m.returnType.isPrimitive &&
+            m.returnType != Void.TYPE
 
     private fun installLegacy(context: FeatureContext): Boolean {
         val prefs = DexMethodCache.prefs(context.hostContext(), CACHE_PREFS)
