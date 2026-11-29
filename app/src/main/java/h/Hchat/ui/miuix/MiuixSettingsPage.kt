@@ -3122,6 +3122,7 @@ internal fun practicalFeatureGroups(
                 AutoViewOriginalFeature.ID,
                 RemoveForwardLimitFeature.ID,
                 MessageBlockFeature.ID,
+                GuestModeFeature.ID,
                 QuickMarkReadFeature.ID,
                 MessageDetailsSettingsProvider.FEATURE_ID,
                 QuoteDeleteClearFeature.ID,
