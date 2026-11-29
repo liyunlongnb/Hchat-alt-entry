@@ -25,6 +25,7 @@ import h.Hchat.hooks.items.fakevoiceduration.FakeVoiceDurationFeature
 import h.Hchat.hooks.items.floatingshortcut.FloatingShortcutFeature
 import h.Hchat.hooks.items.forwardlimit.RemoveForwardLimitFeature
 import h.Hchat.hooks.items.gameemoji.GameEmojiFeature
+import h.Hchat.hooks.items.guestmode.GuestModeFeature
 import h.Hchat.hooks.items.groupleave.GroupLeaveMonitorFeature
 import h.Hchat.hooks.items.grouplabel.GroupChatLabelFeature
 import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelFeature
@@ -158,6 +159,7 @@ object FeatureRegistry {
             .register(MessageBlockFeature())
             .register(FakeLocationFeature())
             .register(GameEmojiFeature())
+            .register(GuestModeFeature())
             .register(FakeMiniProgramBaseLibFeature())
             .register(SkipMiniProgramVideoAdsFeature())
             .register(SkipGlobalMiniProgramSplashAdsFeature())

@@ -2120,3 +2120,26 @@ DexClub 横向核验如下，表内混淆名称仅作 APK 证据，运行时代�
 共享入口使用 `DexKitBridge.createManaged(...)`，仅缓存轻量 Java 对象；实际查询才加载 native 实例，最后一次查询结束后空闲 30 秒释放。后续功能、脚本及旧查询结果的懒加载会按需恢复；回收和查询使用同一串行锁，永久 `close()` 后不可恢复。主进程和启用相关早期功能的子进程均覆盖，不关闭原有功能。定位缓存命中且无需 native 查询时，不再提前创建分析实例。
 
 补丁源码、输入身份保护、原 API/native 库兼容核验与构建方式见 `third_party/dexkit-memory/README.md`。空闲回收不再输出 `[Hchat:DexMemory]` 提示，按需加载与空闲释放逻辑保持不变。回归通过不等于实机内存降幅。
+
+## 访客模式（guest_mode）
+
+功能 ID `guest_mode`，源码在 `hooks/items/guestmode/`，设置页 `ui/miuix/GuestModeMiuixPage.kt`。五层保护：
+
+- 锁：hook `com.tencent.mm.ui.chatting.ChattingUI.onCreate`，读 `Chat_User` extra，非白名单会话直接 `finish()` 并 Toast，无法查看内容与历史。
+- 断入站：复用 `MessageBlockFeature` 的 `addMsgClasses` 拦截链路，非白名单入站消息在落库前 `param.result = null`。
+- 断出站：hook 文本发信类 `fl0.q0`（NetSceneSendMsg）构造函数 `(String talker, String content, int, int, long/Object)`，非白名单把 `talker` 置空，构造函数内 `a8.F0(str)` 提前 return，发包静默失败。
+- 藏首页：8.0.49 首页顶级会话列表入口 `com.tencent.mm.ui.conversation.q3.d()`（拼 `select ... username, content ... from rconversation where` + WHERE 根），SQL 根 WHERE 为 `com.tencent.mm.storage.v4.P()`（返回 `((parentRef is null) or ...)`）。scope 跟踪 hook `q3.d()`，WHERE 改写 hook `P()` 追加白名单过滤。
+- 藏通讯录：8.0.49 通讯录两层。好友 WHERE 根 `com.tencent.mm.storage.t4.N()`（返回 `((type & 1!=0) and type & 8=0 ... 排除 chatroom)`）hook 追加白名单过滤；通讯录完整联系人查询 `t4.A/F/G(List, boolean)` hook 过滤 username 列表，覆盖好友与群聊列表的第二步查询，兜底隐藏非白名单群聊。
+
+DexKit 锚点（8.0.49 已实测命中）：
+
+- 首页列表 `q3.d()`：`select unReadCount, status, isSend, conversationTime, username, content`，无参、返回会话列表封装（`p94/e`）。
+- WHERE 根 `P()`：`((parentRef is null)`，无参、返回 String、类名 `com.tencent.mm.storage.*`。
+- 通讯录好友 WHERE 根 `t4.N()`：`type & 1!=0` + `@im.chatroom`（AND），静态、无参、返回 String。
+- 通讯录完整联系人查询 `t4.A/F/G`：`conRemark, domainList, nickname, pyInitial`，2 参 `List+boolean`、返回 Cursor（`t4.A` 仅被通讯录 UI 调用，不误伤群成员列表）。
+- 发信类 `fl0.q0`：`/cgi-bin/micromsg-bin/newsendmsg`，构造 `(String, String, int, int, long/Object)`。
+- modern 路径（8.0.58+ 分页结构）锚点 `all flag is same, count:` / `message_fold_config2` 未在 8.0.49 命中，保留但未经实测。
+
+白名单用 `|` 分隔的 wxid 存于 `Hchat_guest_mode` SharedPreferences，群聊后缀 `@chatroom` / `@im.chatroom` 做归一化匹配。
+
+状态：8.0.49 的首页隐藏、通讯录好友与群聊隐藏、`ChattingUI` 锁定、发信拦截的锚点均已通过 DexClub 打开本机微信 APK 实测确认；代码未本地编译、未真机跑微信。
