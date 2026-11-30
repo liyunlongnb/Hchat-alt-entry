@@ -22,6 +22,17 @@ class GuestModeFeature : BaseFeature() {
         GuestModeRuntime.install(context)
     }
 
+    override fun onConfigChanged(context: FeatureContext, key: String?) {
+        // 开关 / 首页隐藏 / 白名单变化时，强制首页重新查询，让过滤立即生效。
+        if (key == null ||
+            key == GuestModeSettings.KEY_ENABLE ||
+            key == GuestModeSettings.KEY_HIDE_HOME ||
+            key == GuestModeSettings.KEY_WHITELIST
+        ) {
+            GuestModeRuntime.refreshHome()
+        }
+    }
+
     override fun onFeatureDestroy(context: FeatureContext) {
         GuestModeRuntime.destroy()
     }

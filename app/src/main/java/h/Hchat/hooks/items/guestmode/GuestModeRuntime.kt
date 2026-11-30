@@ -2,7 +2,9 @@ package h.Hchat.hooks.items.guestmode
 
 import android.app.Activity
 import android.content.ContentValues
+import android.content.SharedPreferences
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +16,7 @@ import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
+import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.HLog
 import h.Hchat.utils.KavaReflector
 import org.luckypray.dexkit.query.FindMethod
@@ -21,6 +24,7 @@ import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -47,10 +51,14 @@ object GuestModeRuntime {
 
     private val main = Handler(Looper.getMainLooper())
     private val installed = AtomicBoolean(false)
+    private var prefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var prefsForListener: SharedPreferences? = null
 
     fun install(context: FeatureContext) {
         if (!installed.compareAndSet(false, true)) return
         installChatLock(context)
+        installHomeRefresh(context)
+        registerPrefsListener(context)
         DexInstallScheduler.schedule(
             ID_MESSAGE_BLOCK,
             "访客模式消息拦截",
@@ -91,6 +99,29 @@ object GuestModeRuntime {
         installed.set(false)
         GuestModeHomeFilter.reset()
         GuestModeContactFilter.reset()
+        runCatching {
+            prefsForListener?.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        }
+        prefsListener = null
+        prefsForListener = null
+    }
+
+    // 开关 / 首页隐藏 / 白名单变化时立即刷新首页（notifyConfigChanged 无调用方，用 SharedPreferences 监听兜底）
+    private fun registerPrefsListener(context: FeatureContext) {
+        runCatching {
+            val prefs = HchatStorage.preferences(context.hostContext(), GuestModeSettings.PREFS_NAME)
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == GuestModeSettings.KEY_ENABLE ||
+                    key == GuestModeSettings.KEY_HIDE_HOME ||
+                    key == GuestModeSettings.KEY_WHITELIST
+                ) {
+                    main.postDelayed({ GuestModeHomeFilter.refreshHome() }, 60L)
+                }
+            }
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            prefsForListener = prefs
+            prefsListener = listener
+        }.onFailure { HLog.e("$TAG 注册访客模式配置监听失败", it) }
     }
 
     // ============ 锁：关闭非白名单聊天页 ============
@@ -125,6 +156,34 @@ object GuestModeRuntime {
         }.onFailure {
             HLog.e("$TAG 安装聊天锁定 Hook 失败", it)
         }
+    }
+
+    // ============ 首页刷新：进入首页 / 开关变化时强制刷新会话列表 ============
+
+    private fun installHomeRefresh(context: FeatureContext) {
+        val launcherClass = KavaReflector.loadClass("com.tencent.mm.ui.LauncherUI", context.hostClassLoader())
+        if (launcherClass == null) {
+            HLog.e("$TAG 未找到 LauncherUI，首页自动刷新不可用")
+            return
+        }
+        val onResume = KavaReflector.findDeclaredMethod(launcherClass, "onResume")
+        if (onResume == null) {
+            HLog.e("$TAG 未找到 LauncherUI.onResume，首页自动刷新不可用")
+            return
+        }
+        runCatching {
+            HookRegistry.get().hook(onResume, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val settings = GuestModeSettings(context.hostContext())
+                    if (!settings.isEnabled()) return
+                    main.postDelayed({ GuestModeHomeFilter.refreshHome() }, 80L)
+                }
+            })
+        }.onFailure { HLog.e("$TAG 安装首页刷新 Hook 失败", it) }
+    }
+
+    fun refreshHome() {
+        GuestModeHomeFilter.refreshHome()
     }
 
     // ============ 断：拦截非白名单入站消息 ============
@@ -246,6 +305,10 @@ private object GuestModeHomeFilter {
     private val hooked = Collections.newSetFromMap(ConcurrentHashMap<Method, Boolean>())
     private val legacyDepth = ThreadLocal<Int>()
     @Volatile private var whitelistProvider: () -> Set<String>? = { null }
+    // 缓存首页会话列表 adapter（q3.d() 的 thisObject），用于开关变化 / 进入首页时强制刷新
+    private val homeAdapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
+    // q3.d() 返回 Cursor 时改用 Cursor 层过滤，避免和聊天分组标签栏的 SQL 改写冲突
+    @Volatile private var cursorFilterAvailable = false
 
     fun install(context: FeatureContext, whitelist: () -> Set<String>?): Boolean {
         whitelistProvider = whitelist
@@ -261,6 +324,15 @@ private object GuestModeHomeFilter {
         hooked.clear()
         legacyDepth.remove()
         whitelistProvider = { null }
+        synchronized(homeAdapters) { homeAdapters.clear() }
+    }
+
+    /** 强制首页会话列表重新查询，让白名单过滤立即生效。 */
+    fun refreshHome() {
+        val adapters = synchronized(homeAdapters) { homeAdapters.toList() }
+        adapters.forEach { adapter ->
+            runCatching { KavaReflector.invokeMethod(adapter, "notifyDataSetChanged") }
+        }
     }
 
     private fun find(context: FeatureContext, vararg anchors: String): List<Method> =
@@ -311,18 +383,32 @@ private object GuestModeHomeFilter {
         queries.forEach { query ->
             hookOnce(query, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
+                    param.thisObject?.let { synchronized(homeAdapters) { homeAdapters.add(it) } }
                     legacyDepth.set((legacyDepth.get() ?: 0) + 1)
                 }
 
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    val depth = (legacyDepth.get() ?: 1) - 1
-                    if (depth <= 0) legacyDepth.remove() else legacyDepth.set(depth)
+                    try {
+                        if (!param.hasThrowable()) {
+                            val whitelist = whitelistProvider()
+                            val result = param.result
+                            if (whitelist != null && result is Cursor) {
+                                cursorFilterAvailable = true
+                                param.result = filterCursor(result, whitelist)
+                            }
+                        }
+                    } finally {
+                        val depth = (legacyDepth.get() ?: 1) - 1
+                        if (depth <= 0) legacyDepth.remove() else legacyDepth.set(depth)
+                    }
                 }
             })
         }
         roots.forEach { root ->
             hookOnce(root, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    // Cursor 层过滤已生效时不再改写 SQL，避免和聊天分组标签栏的 WHERE 改写冲突
+                    if (cursorFilterAvailable) return
                     if ((legacyDepth.get() ?: 0) <= 0 || param.hasThrowable()) return
                     val original = param.result as? String ?: return
                     val whitelist = whitelistProvider() ?: return
@@ -409,6 +495,43 @@ private object GuestModeHomeFilter {
         if (whitelist.isEmpty()) return "($original) AND 1=0"
         val ids = whitelist.sorted().joinToString(",") { "'${it.replace("'", "''")}'" }
         return "($original) AND rconversation.username IN ($ids)"
+    }
+
+    // Cursor 层过滤：只保留白名单 username 的行，避免改写 SQL 与聊天分组标签栏冲突
+    private fun filterCursor(cursor: Cursor, whitelist: Set<String>): Cursor {
+        val usernameIdx = cursor.getColumnIndex("username")
+        if (usernameIdx < 0) return cursor
+        val columns = cursor.columnNames ?: return cursor
+        if (columns.isEmpty()) return cursor
+        val matrix = MatrixCursor(columns)
+        val row = arrayOfNulls<Any>(columns.size)
+        cursor.moveToPosition(-1)
+        while (cursor.moveToNext()) {
+            val username = cursor.getString(usernameIdx)
+            if (whitelistMatches(username, whitelist)) {
+                for (i in columns.indices) {
+                    row[i] = when (cursor.getType(i)) {
+                        Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(i)
+                        Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(i)
+                        Cursor.FIELD_TYPE_NULL -> null
+                        else -> cursor.getString(i)
+                    }
+                }
+                matrix.addRow(row)
+            }
+        }
+        return matrix
+    }
+
+    private fun whitelistMatches(username: String?, whitelist: Set<String>): Boolean {
+        if (username.isNullOrBlank()) return false
+        if (username in whitelist) return true
+        val alt = when {
+            username.endsWith("@im.chatroom") -> username.removeSuffix("@im.chatroom") + "@chatroom"
+            username.endsWith("@chatroom") -> username.removeSuffix("@chatroom") + "@im.chatroom"
+            else -> username
+        }
+        return alt in whitelist
     }
 
     private fun hookOnce(method: Method, hook: XC_MethodHook) {
