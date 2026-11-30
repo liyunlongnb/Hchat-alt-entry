@@ -1,4 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.KeyStore
+import java.util.Collections
 
 plugins {
     id("com.android.application")
@@ -165,6 +167,35 @@ tasks.matching { it.name == "optimizeReleaseResources" }.configureEach {
             if (fallback.isFile) {
                 fallback.copyTo(expected, overwrite = true)
             }
+        }
+    }
+}
+
+// ==== 构建诊断（临时）：签名材料状态转成 GitHub Actions 注解 ====
+// GitHub 会把 ::warning:: 行渲染成页面 annotation，因此排查 CI 不需要 workflow scope
+fun diagClean(s: String?): String = (s ?: "").replace("\n", " | ").replace("\r", " ").take(500)
+
+run {
+    val envStore = System.getenv("HCAT_STORE_PASSWORD")
+    val envAlias = System.getenv("HCAT_KEY_ALIAS")
+    val envKey = System.getenv("HCAT_KEY_PASSWORD")
+    println("::warning::[自检] alias=[$envAlias] len=${envAlias?.length ?: -1}")
+    println("::warning::[自检] storepass.len=${envStore?.length ?: -1} keypass.len=${envKey?.length ?: -1}")
+    val ksFile = file("keystore/。。.jks")
+    println("::warning::[自检] keystore 存在=${ksFile.exists()} 字节=${if (ksFile.exists()) ksFile.length() else -1L}")
+    if (ksFile.exists()) {
+        try {
+            val store = KeyStore.getInstance("PKCS12")
+            ksFile.inputStream().use { input -> store.load(input, envStore?.toCharArray()) }
+            println("::warning::[自检] 密钥库打开成功 别名=${Collections.list(store.aliases())}")
+            try {
+                val key = store.getKey(envAlias, envKey?.toCharArray())
+                println("::warning::[自检] 私钥读取成功 alg=${key?.algorithm}")
+            } catch (e: Exception) {
+                println("::warning::[自检] 私钥读取失败: ${e.javaClass.simpleName}: ${diagClean(e.message)}")
+            }
+        } catch (e: Exception) {
+            println("::warning::[自检] 密钥库打开失败: ${e.javaClass.simpleName}: ${diagClean(e.message)}")
         }
     }
 }
