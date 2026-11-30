@@ -6,7 +6,9 @@ import h.Hchat.ui.miuix.MiuixSettingsPage
 object SettingsUI {
     @JvmStatic
     fun show(context: Context) {
-        MiuixSettingsPage.show(context)
+        GuestModeGuard.requireUnlock(context) {
+            MiuixSettingsPage.show(context)
+        }
     }
 
     @JvmStatic

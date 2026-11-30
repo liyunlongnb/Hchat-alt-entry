@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import h.Hchat.hooks.items.guestmode.GuestModeSettings
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.ui.FeatureSettingsProvider
+import h.Hchat.ui.GuestModeGuard
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
 
@@ -30,6 +31,7 @@ internal fun GuestModeMiuixPage(context: Context, provider: FeatureSettingsProvi
     val settings = remember { GuestModeSettings(context) }
     var route by remember { mutableStateOf<GuestModeRoute>(GuestModeRoute.Main) }
     var whitelist by remember { mutableStateOf(settings.whitelist()) }
+    var hasPassword by remember { mutableStateOf(settings.hasPassword()) }
 
     SettingsRouteTransition(
         targetState = route,
@@ -41,6 +43,7 @@ internal fun GuestModeMiuixPage(context: Context, provider: FeatureSettingsProvi
                 context = context,
                 provider = provider,
                 whitelist = whitelist,
+                hasPassword = hasPassword,
                 onBack = onBack,
                 onPickWhitelist = {
                     route = GuestModeRoute.Picker(
@@ -53,6 +56,15 @@ internal fun GuestModeMiuixPage(context: Context, provider: FeatureSettingsProvi
                             enableLabels = true
                         )
                     )
+                },
+                onSetPassword = { newPassword ->
+                    settings.setPassword(newPassword)
+                    hasPassword = settings.hasPassword()
+                    Toast.makeText(
+                        context,
+                        if (newPassword.isBlank()) "已清除进入密码" else "进入密码已设置",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             )
             is GuestModeRoute.Picker -> ContactPickerPage(
@@ -75,8 +87,10 @@ private fun GuestModeMainPage(
     context: Context,
     provider: FeatureSettingsProvider,
     whitelist: Set<String>,
+    hasPassword: Boolean,
     onBack: () -> Unit,
-    onPickWhitelist: () -> Unit
+    onPickWhitelist: () -> Unit,
+    onSetPassword: (String) -> Unit
 ) {
     val prefs = remember { HchatStorage.preferences(context, GuestModeSettings.PREFS_NAME) }
     val scroll = MiuixScrollBehavior()
@@ -133,6 +147,12 @@ private fun GuestModeMainPage(
                         "白名单（联系人 / 群聊）",
                         if (whitelist.isEmpty()) "未选择，启用后不显示任何会话" else "已选 ${whitelist.size} 个",
                         onPickWhitelist
+                    )
+                    InsetDivider()
+                    ActionRow(
+                        "进入密码",
+                        if (hasPassword) "已设置（访客模式下进 Hchat 需输入）" else "未设置（访客模式下可直接进 Hchat）",
+                        { GuestModeGuard.showSetPasswordDialog(context, hasPassword, onSetPassword) }
                     )
                 }
             }

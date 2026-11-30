@@ -3,12 +3,15 @@ package h.Hchat.hooks.items.guestmode
 import android.content.Context
 import android.content.SharedPreferences
 import h.Hchat.preferences.HchatStorage
+import java.security.MessageDigest
 
 /**
  * 访客模式配置存储。
  *
  * 白名单以 "|" 分隔的 wxid 列表持久化在专用 SharedPreferences 中，
  * 与主设置页的全局开关解耦，避免和其它功能共享 Key。
+ *
+ * 进入密码只保存 SHA-256 哈希，不保存明文。
  */
 class GuestModeSettings(context: Context) {
     private val prefs: SharedPreferences = HchatStorage.preferences(context, PREFS_NAME)
@@ -50,6 +53,35 @@ class GuestModeSettings(context: Context) {
         else -> wxId
     }
 
+    // ============ 进入密码 ============
+
+    fun hasPassword(): Boolean = passwordHash().isNotBlank()
+
+    /** 空字符串表示清除密码。 */
+    fun setPassword(password: String) {
+        val hash = if (password.isBlank()) "" else sha256(password)
+        prefs.edit().putString(KEY_PASSWORD_HASH, hash).apply()
+    }
+
+    /** 未设置密码时视为验证通过。 */
+    fun verifyPassword(password: String): Boolean {
+        val stored = passwordHash()
+        if (stored.isBlank()) return true
+        return stored == sha256(password)
+    }
+
+    /** 访客模式开启且设置了密码时，进入 Hchat 设置页需要验证密码。 */
+    fun requiresPassword(): Boolean = isEnabled() && hasPassword()
+
+    private fun passwordHash(): String = prefs.getString(KEY_PASSWORD_HASH, "").orEmpty()
+
+    private fun sha256(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) sb.append("%02x".format(b))
+        return sb.toString()
+    }
+
     companion object {
         const val PREFS_NAME = "Hchat_guest_mode"
 
@@ -59,6 +91,7 @@ class GuestModeSettings(context: Context) {
         const val KEY_HIDE_CONTACTS = "hide_contacts"
         const val KEY_BLOCK_MESSAGES = "block_messages"
         const val KEY_WHITELIST = "whitelist"
+        const val KEY_PASSWORD_HASH = "password_hash"
 
         const val DEFAULT_ENABLE = false
         const val DEFAULT_LOCK = true
